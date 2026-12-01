@@ -1,0 +1,25 @@
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  test-and-simulate:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Run Stage 1 test suite
+        run: uv run --python 3.12 --group dev pytest -v
+
+      - name: Run deterministic offline simulation
+        env:
+          PYTHONPATH: src
+        run: uv run --python 3.12 python -m fabric.simulation
