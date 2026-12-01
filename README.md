@@ -17,17 +17,18 @@ Unconstrained multi-agent execution loops fail in predictable ways when real fai
 
 ```mermaid
 flowchart LR
-    Owner["Actor.owner()"] -->|submit_goal / dispatch / pause / cancel / reconcile| Manager["FabricManager"]
     subgraph ControlPlane["Control Plane (src/fabric)"]
+        Manager["FabricManager"]
         Manager --> Policy["Policy (Immutable Ceilings)"]
         Manager --> State["SQLite State (BEGIN IMMEDIATE + WAL)"]
         Manager --> Fencing["Lease & Reconciliation Fencing"]
     end
-    Manager -->|WorkOrder + bounded lease| Worker["Actor.worker(node_id)"]
-    Worker -->|acknowledge / heartbeat -> LeaseStatus| Manager
-    Worker -->|WorkResult + CommandEvidence| Manager
-    Fencing -->|timeout / offline / revoke / restart / cancel| Reconcile["state = reconciling"]
-    Reconcile -->|Owner confirms stopped=True| Manager
+    Owner["Actor.owner()"] -->|"submit_goal / dispatch / pause / cancel / reconcile"| Manager
+    Manager -->|"WorkOrder + bounded lease"| Worker["Actor.worker(node_id)"]
+    Worker -->|"acknowledge / heartbeat (LeaseStatus)"| Manager
+    Worker -->|"WorkResult + CommandEvidence"| Manager
+    Fencing -->|"timeout / offline / revoke / restart / cancel"| Reconcile["state = reconciling"]
+    Reconcile -->|"Owner confirms stopped=True"| Manager
 ```
 
 ### Module Layout
@@ -41,7 +42,7 @@ flowchart LR
 ## Core Safety & Fencing Invariants
 
 1. **Strict Contract & Digest Boundaries:** All contracts inherit from `Contract` (`extra="forbid"`, `strict=True`, `frozen=True`). Identifiers are bounded (`^[A-Za-z][A-Za-z0-9._:-]{0,63}$`), revisions are exact 40-hex strings, and inputs/artifacts use `sha256:` digests — worker-selected host paths and executable payloads are rejected at validation time.
-2. **Explicit Owner vs. Worker Principal Separation:** `FabricManager` separates `Actor.owner()` operations (`register_worker`, `grant_capability`, `set_available`, `revoke_worker`, `submit_goal`, `dispatch`, `reconcile`, `consume_invocation`, `pause_goal`, `cancel_goal`) from `Actor.worker(node_id)` operations (`acknowledge`, `heartbeat`, `submit_result`). Worker calls with mismatched `node_id` raise `PermissionError` or are recorded as `late`.
+2. **Explicit Owner vs. Worker Principal Separation:** `FabricManager` separates `Actor.owner()` operations (`register_worker`, `grant_capability`, `set_available`, `revoke_worker`, `submit_goal`, `dispatch`, `reconcile`, `consume_invocation`, `pause_goal`, `cancel_goal`) from `Actor.worker(node_id)` operations (`acknowledge`, `heartbeat`, `submit_result`). Worker calls with mismatched `node_id` raise `PermissionError` on `acknowledge`, raise `ValueError` on `heartbeat`, or are recorded as `late` on `submit_result`.
 3. **Hard Policy Ceilings & Segregated Budgets:** `Policy` rejects instantiations exceeding approved bounds (`max_workers=2`, `max_tasks=3`, `max_attempts_per_task=2`, `max_goal_seconds=3600.0`, `max_attempt_seconds=600.0`, `max_lease_seconds=45.0`). Task dispatches spend `task_slots` (`6`), while `planning_slots` (`2`), `review_slots` (`1`), and `synthesis_slots` (`1`) are tracked separately via `consume_invocation`.
 4. **Timeouts & Restarts Never Prove Stoppage:** When a manager restarts (`__init__`), a lease or goal deadline expires (`tick()` or `heartbeat()`), a node is marked offline or revoked (`set_available(..., False)` / `revoke_worker`), a goal is cancelled (`cancel_goal`), or an attempt reports `outcome="failed"`, active attempts are fenced into `reconciling` rather than immediately retried. No new attempt for that task—and no new goal under the one-active-goal rule—can proceed until the owner calls `reconcile(..., stopped=True)`.
 5. **Manager-Authoritative Evidence Verification:** A `WorkResult` with `outcome="succeeded"` must supply passing `CommandEvidence` for every command listed in the manager's `evidence_expectations` (exact single match with `exit_status == 0`), even if the worker marked a command `required=False`.
